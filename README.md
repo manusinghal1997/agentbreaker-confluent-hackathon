@@ -1,3 +1,9 @@
+# AgentBreaker — Real-Time AI Agent Circuit Breaker (Streamhouse AI Day)
+
+> **Hackathon Submission:** See **[docs/agent-breaker/README.md](./docs/agent-breaker/README.md)** for the full architecture diagram, Confluent **Streaming Agents (`CREATE AGENT` + `AI_RUN_AGENT`)**, **`ML_DETECT_ANOMALIES`**, **Confluent Lightning Tables**, Flink SQL pipeline (`docs/agent-breaker/sql/`), closed-loop simulator (`scripts/agent_breaker/simulator.py`), and live SRE/FinOps dashboard (`scripts/agent_breaker/dashboard.py`).
+
+---
+
 # Streamhouse Quickstart
 
 *Your business, always current.*

@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import requests
 import uvicorn
 from confluent_kafka import Consumer
 from fastapi import FastAPI
@@ -219,6 +220,36 @@ def create_app(card: dict[str, str] | None = None, *, start_consumer: bool = Tru
     def post_action(agent_id: str, status: str) -> JSONResponse:
         store.set_agent_status(agent_id, status.upper())
         return JSONResponse({"ok": True, "agent_id": agent_id, "status": status.upper()})
+
+    @app.get("/api/lightning")
+    def query_lightning() -> JSONResponse:
+        if card is None:
+            return JSONResponse({"rows": [], "error": "No credentials loaded"})
+        rtce_key = card.get("F1_RTCE_API_KEY")
+        rtce_secret = card.get("F1_RTCE_API_SECRET")
+        if not rtce_key or not rtce_secret:
+            return JSONResponse({"rows": [], "error": "Missing F1_RTCE_API_KEY/SECRET"})
+        region = card.get("F1_REGION", "us-east-1")
+        url = f"https://sql.{region}.aws.confluent.cloud/query/v1alpha1"
+        body = {
+            "catalog_name": card.get("F1_ENVIRONMENT_ID", ""),
+            "database_name": card.get("F1_CLUSTER_ID", ""),
+            "query": (
+                "SELECT agent_id, severity, failure_mode, recommended_action, "
+                "savings_per_hour_usd, recent_deploy_version "
+                "FROM `agent_breaker_verdicts` LIMIT 10"
+            ),
+        }
+        try:
+            r = requests.post(url, auth=(rtce_key, rtce_secret), json=body, timeout=15)
+            if not r.ok:
+                return JSONResponse({"rows": [], "error": f"{r.status_code}: {r.text[:250]}"})
+            res = r.json().get("result", {})
+            cols = [c["name"] for c in res.get("schema", {}).get("columns", [])]
+            rows = [dict(zip(cols, row, strict=False)) for row in res.get("data") or []]
+            return JSONResponse({"rows": rows, "count": len(rows)})
+        except Exception as exc:
+            return JSONResponse({"rows": [], "error": str(exc)})
 
     return app
 
