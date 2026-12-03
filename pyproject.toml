@@ -48,6 +48,10 @@ f1-race = "scripts.pit_decisions.race:main"
 f1-pitwall = "scripts.pit_decisions.pitwall.app:main"
 f1-sql = "scripts.pit_decisions.sql_shell:main"
 f1-reset = "scripts.pit_decisions.reset:main"
+# AgentBreaker hackathon demo
+agentbreaker-sim = "scripts.agent_breaker.simulator:main"
+agentbreaker-sql = "scripts.agent_breaker.sql_runner:main"
+agentbreaker-ui = "scripts.agent_breaker.dashboard:main"
 
 [project.urls]
 Repository = "https://github.com/confluentinc/quickstart-streamhouse"
