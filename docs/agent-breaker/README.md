@@ -26,12 +26,16 @@ flowchart LR
 ## Quickstart
 
 ```bash
+# 0. Install dependencies & provision Confluent Cloud + llm_textgen_model (creates tmp/agentic-pit-decisions-card.env)
+uv sync
+uv run deploy --lab agentic-pit-decisions
+
 # 1. Deploy Flink SQL pipeline + Streaming Agent
-uv run --offline agentbreaker-sql --deploy
+uv run agentbreaker-sql --deploy
 
 # 2. Start simulator + closed-loop auto-rollback actuator
-uv run --offline agentbreaker-sim
+uv run agentbreaker-sim
 
 # 3. Start live SRE & FinOps dashboard (http://127.0.0.1:8002)
-uv run --offline agentbreaker-ui
+uv run agentbreaker-ui
 ```
