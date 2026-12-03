@@ -13,11 +13,12 @@ import json
 import random
 import signal
 import struct
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
 
-from confluent_kafka import Producer
+from confluent_kafka import Consumer, Producer
 from confluent_kafka.admin import AdminClient, NewTopic
 from confluent_kafka.schema_registry import Schema, SchemaRegistryClient
 
@@ -25,6 +26,7 @@ from scripts.agent_breaker.config import load_card, need, strip_scheme
 
 TELEMETRY_TOPIC = "agent_telemetry"
 DEPLOYS_TOPIC = "prompt_deploys"
+VERDICTS_TOPIC = "agent_breaker_verdicts"
 
 TELEMETRY_SCHEMA_STR = json.dumps(
     {
@@ -89,6 +91,7 @@ def build_telemetry_event(
     *,
     tick: int,
     now_ts: float,
+    mitigated: bool = False,
 ) -> dict[str, Any]:
     """Generate a single `agent_telemetry` reading with scripted failure phases.
 
@@ -104,12 +107,12 @@ def build_telemetry_event(
     tools = agent.base_tool_calls_per_min * rng.uniform(0.85, 1.15)
     retry = max(0.0, agent.base_retry_rate + rng.uniform(-0.01, 0.015))
 
-    if agent.agent_id == "support-triage-agent" and 50 <= phase <= 67:
+    if not mitigated and agent.agent_id == "support-triage-agent" and 50 <= phase <= 67:
         ramp = min(1.0, (phase - 49) / 3.0)
         tokens = (45.0 + 620.0 * ramp) * rng.uniform(0.92, 1.08)
         tools = (3.0 + 45.0 * ramp) * rng.uniform(0.90, 1.10)
         retry = min(0.95, 0.15 + 0.65 * ramp + rng.uniform(-0.03, 0.03))
-    elif agent.agent_id == "refund-bot" and 72 <= phase <= 84:
+    elif not mitigated and agent.agent_id == "refund-bot" and 72 <= phase <= 84:
         ramp = min(1.0, (phase - 71) / 3.0)
         tokens = (30.0 + 290.0 * ramp) * rng.uniform(0.90, 1.10)
         tools = (2.0 + 18.0 * ramp) * rng.uniform(0.90, 1.10)
@@ -253,7 +256,57 @@ def main() -> None:
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
 
-    print("Starting AgentBreaker simulator (Ctrl-C to stop)...")
+    mitigated_agents: dict[str, float] = {}
+    mitigated_lock = threading.Lock()
+
+    if not args.dry_run and producer is not None and deploy_enc is not None:
+        def _actuator_loop() -> None:
+            consumer = Consumer(
+                {
+                    "bootstrap.servers": bootstrap,
+                    "security.protocol": "SASL_SSL",
+                    "sasl.mechanisms": "PLAIN",
+                    "sasl.username": api_key,
+                    "sasl.password": api_secret,
+                    "group.id": f"agentbreaker-actuator-{int(time.time())}",
+                    "auto.offset.reset": "latest",
+                }
+            )
+            consumer.subscribe([VERDICTS_TOPIC])
+            try:
+                while running:
+                    msg = consumer.poll(0.5)
+                    if msg is None or msg.error() or not msg.value():
+                        continue
+                    raw = msg.value()
+                    payload = raw[5:] if len(raw) > 5 and raw[0] == 0 else raw
+                    try:
+                        verdict = json.loads(payload.decode("utf-8"))
+                    except Exception:
+                        continue
+                    action = verdict.get("recommended_action", "")
+                    aid = verdict.get("agent_id", "")
+                    if aid and action in ("KILL_AND_ROLLBACK", "RATE_LIMIT"):
+                        with mitigated_lock:
+                            until = mitigated_agents.get(aid, 0.0)
+                            if time.time() < until:
+                                continue
+                            mitigated_agents[aid] = time.time() + 45.0
+                        rb = {
+                            "agent_id": aid,
+                            "prompt_version": "v2.3-auto-rollback",
+                            "model_name": verdict.get("model_name") or "claude-sonnet-4-6",
+                            "change_note": f"AUTO-MITIGATED ({action}) by AgentBreaker Streaming Agent",
+                            "deploy_time": _epoch_ms(),
+                        }
+                        producer.produce(DEPLOYS_TOPIC, key=aid.encode("utf-8"), value=deploy_enc.encode(rb))
+                        print(f"[ACTUATOR] Auto-mitigated {aid} via {action} -> emitted rollback deploy")
+            finally:
+                consumer.close()
+
+        threading.Thread(target=_actuator_loop, daemon=True).start()
+
+    print("Starting AgentBreaker simulator with closed-loop auto-rollback actuator (Ctrl-C to stop)...")
     tick = 0
     max_ticks = 90 if args.once else None
 
@@ -266,8 +319,17 @@ def main() -> None:
                 producer.produce(DEPLOYS_TOPIC, key=dep["agent_id"].encode("utf-8"), value=payload)
             print(f"[DEPLOY] tick={tick} {dep['agent_id']} {dep['prompt_version']}: {dep['change_note']}")
 
+        with mitigated_lock:
+            active_mitigated = {aid for aid, until in mitigated_agents.items() if now_ts < until}
+
         for agent in AGENTS:
-            evt = build_telemetry_event(agent, rng, tick=tick, now_ts=now_ts)
+            evt = build_telemetry_event(
+                agent,
+                rng,
+                tick=tick,
+                now_ts=now_ts,
+                mitigated=agent.agent_id in active_mitigated,
+            )
             if producer is not None and telem_enc is not None:
                 payload = telem_enc.encode(evt)
                 producer.produce(TELEMETRY_TOPIC, key=agent.agent_id.encode("utf-8"), value=payload)

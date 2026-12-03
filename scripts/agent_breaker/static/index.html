@@ -79,6 +79,18 @@
         <div class="text-slate-500 text-sm">Waiting for Flink ML anomaly + Claude triage...</div>
       </div>
     </section>
+
+    <!-- Lightning Tables Query -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+      <div class="flex items-center justify-between mb-3">
+        <div>
+          <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300">Confluent Lightning Tables (`agent_breaker_verdicts`)</h2>
+          <p class="text-xs text-slate-500">Sub-second SQL point/scan queries over streaming agent verdicts via RTCE</p>
+        </div>
+        <button onclick="queryLightning()" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40">Run Lightning Query</button>
+      </div>
+      <div id="lightning-result" class="text-xs text-slate-400 font-mono">Click "Run Lightning Query" to query Confluent Lightning Tables directly.</div>
+    </section>
   </main>
 
   <script>
@@ -108,6 +120,37 @@
     async function resetAgent(agentId) {
       await fetch(`/api/action/${encodeURIComponent(agentId)}/RESET`, { method: "POST" });
       refresh();
+    }
+
+    async function queryLightning() {
+      const el = document.getElementById("lightning-result");
+      el.textContent = "Querying Confluent Lightning Table...";
+      try {
+        const res = await fetch("/api/lightning");
+        const data = await res.json();
+        if (data.error) {
+          el.textContent = `Lightning status: ${data.error}`;
+          return;
+        }
+        if (!data.rows.length) {
+          el.textContent = "0 rows returned (Lightning Table may still be indexing or awaiting verdicts).";
+          return;
+        }
+        el.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left border-collapse">
+          <thead><tr class="border-b border-slate-800 text-slate-400">
+            <th class="py-1 pr-3">Agent</th><th class="py-1 pr-3">Severity</th><th class="py-1 pr-3">Mode</th><th class="py-1 pr-3">Action</th><th class="py-1 pr-3">Savings/hr</th><th class="py-1">Deploy</th>
+          </tr></thead>
+          <tbody>${data.rows.map(r => `<tr class="border-b border-slate-800/50 text-slate-200">
+            <td class="py-1 pr-3">${r.agent_id || ""}</td>
+            <td class="py-1 pr-3">${r.severity || ""}</td>
+            <td class="py-1 pr-3">${r.failure_mode || ""}</td>
+            <td class="py-1 pr-3 text-emerald-300">${r.recommended_action || ""}</td>
+            <td class="py-1 pr-3">$${r.savings_per_hour_usd ?? 0}</td>
+            <td class="py-1">${r.recent_deploy_version || "None"}</td>
+          </tr>`).join("")}</tbody></table></div>`;
+      } catch (e) {
+        el.textContent = `Error: ${e}`;
+      }
     }
 
     function badgeClass(state, isAnomaly) {
